@@ -13,12 +13,18 @@ Sister project of [zha-tradfri-onof-universal](https://github.com/LubosBury/zha-
 |---|---|---|
 | **Top (I)** | Turn target(s) on | Brighten lights step by step until released (switches just turn on) |
 | **Bottom (O)** | Turn target(s) off | Dim lights step by step until released — stops at the minimum, never turns a light off |
-| **Left arrow** | One step warmer (color temperature) | Keep getting warmer until released |
-| **Right arrow** | One step cooler (color temperature) | Keep getting cooler until released |
+| **Left arrow** | Change color one step back around the color wheel | Keep cycling colors until released |
+| **Right arrow** | Change color one step forward around the color wheel | Keep cycling colors until released |
 
-- Brightness and color temperature only affect the **lights** in the selection; switches only
-  follow on/off.
-- The arrows only touch lights that are **on** and support color temperature; others are skipped.
+- Brightness and color only affect the **lights** in the selection; switches only follow on/off.
+- **Arrows on different bulbs** (default "Color" mode):
+  - color bulbs (RGB / hue) move around the color wheel by the color step (default 30°);
+    a bulb that is currently white jumps to full saturation so the change is visible,
+    a colored bulb keeps its saturation;
+  - white-only bulbs (tunable white) get warmer (left) / cooler (right) instead;
+  - dimmable-only bulbs and bulbs that are **off** are left alone.
+- Prefer warm/cool white on the arrows? Set **Arrow function** to *Color temperature* and all
+  bulbs get warmer (left) / cooler (right), including color bulbs.
 - Each light is adjusted from its own current value and clamped to its own range (min/max
   brightness, min/max Kelvin).
 - Holding stops when you release the button, when the light hits its limit, or after a
@@ -28,8 +34,7 @@ Sister project of [zha-tradfri-onof-universal](https://github.com/LubosBury/zha-
 
 Each arrow event (left press, right press, left hold, right hold) can be replaced with your own
 action — e.g. switch scenes, control a media player, or toggle another device. If a custom action
-is set, it runs **instead of** the color temperature change. A custom hold action runs once per
-hold.
+is set, it runs **instead of** the color change. A custom hold action runs once per hold.
 
 ### Settings
 
@@ -39,7 +44,9 @@ hold.
 | Minimum brightness | 1 % | Dimming stops here |
 | Hold step interval | 400 ms | Time between steps while held; also used as transition |
 | Maximum steps per hold | 20 | Safety limit per hold |
-| Color temperature step | 250 K | Change per arrow press / hold step |
+| Arrow function | Color | *Color* (hue) or *Color temperature* (warm / cool white) |
+| Color step | 30° | Hue change per arrow press / hold step (12 steps = full color wheel) |
+| Color temperature step | 250 K | Kelvin change per arrow step (color-temperature mode and white-only bulbs) |
 
 ## Install
 
@@ -89,9 +96,10 @@ stop events) cancels a running hold loop, so the loop ends exactly when you let 
 
 - **Holding an arrow also turns the lights on**: the STYRBAR firmware sends a stray `on` at the
   start of an arrow hold. Current ZHA versions drop it; update Home Assistant if you see this.
-- **Arrows do nothing**: the light must be on and support color temperature (it needs
-  `min_color_temp_kelvin` / `max_color_temp_kelvin` attributes). Otherwise, assign custom
-  arrow actions.
+- **Arrows do nothing**: the light must be on and support color (`hs`, `xy` or `rgb*` in its
+  `supported_color_modes`) or color temperature (`min_color_temp_kelvin` /
+  `max_color_temp_kelvin` attributes). Plain dimmable bulbs have neither — assign custom arrow
+  actions for those.
 - **Remote not in the device picker**: check under **Settings → Devices** that the remote's
   model is `Remote Control N2` and the manufacturer `IKEA of Sweden`.
 

@@ -46,6 +46,8 @@ def main(path):
         "min_brightness",
         "hold_interval",
         "max_hold_steps",
+        "arrow_mode",
+        "hue_step",
         "color_temp_step",
         "left_press_action",
         "right_press_action",
@@ -62,6 +64,10 @@ def main(path):
     target_selector = inputs["target"]["selector"]["entity"]
     assert set(target_selector["filter"][0]["domain"]) == {"light", "switch"}
     assert target_selector["multiple"] is True
+
+    assert inputs["arrow_mode"]["default"] == "color", "arrows must change color by default"
+    modes = {o["value"] for o in inputs["arrow_mode"]["selector"]["select"]["options"]}
+    assert modes == {"color", "color_temp"}, f"unexpected arrow modes {modes}"
 
     for name in ("left_press_action", "right_press_action", "left_hold_action", "right_hold_action"):
         assert inputs[name]["default"] == [], f"'{name}' must default to an empty action"
@@ -88,7 +94,7 @@ def main(path):
     assert "'move'" in text[3] and "brightness_pct" in text[3] and "min_brightness" in text[3]
     for i, name in enumerate(("left_press_action", "right_press_action", "left_hold_action", "right_hold_action"), start=4):
         assert choose[i]["sequence"] == name, f"branch {i} must run the '{name}' input"
-    assert "color_temp_kelvin" in text[8]
+    assert "hs_color" in text[8] and "color_temp_kelvin" in text[8]
 
     print(f"OK: {path} is a structurally valid blueprint ({len(choose)} choose branches)")
 

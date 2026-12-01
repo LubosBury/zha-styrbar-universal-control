@@ -15,17 +15,17 @@ blueprint:
     **Bottom (O), hold**: dim the lights step by step until released. Dimming
     stops at the minimum brightness and never switches a light off.
 
-    **Left / right arrow, press**: make the lights warmer / cooler (color
-    temperature).
+    **Left / right arrow, press**: change the color one step back / forward
+    around the color wheel.
 
-    **Left / right arrow, hold**: keep making the lights warmer / cooler until
+    **Left / right arrow, hold**: keep cycling through the colors until
     released.
 
 
-    Brightness and color temperature only affect the selected lights; switches
-    in the selection only follow on/off. Lights without color temperature
-    support are skipped by the arrows. Each arrow action can be replaced with
-    your own action.
+    Brightness and color only affect the selected lights; switches in the
+    selection only follow on/off. Lights that support only white tones get
+    warmer / cooler instead. The arrows can be switched to color temperature
+    only, and each arrow action can be replaced with your own action.
   domain: automation
   homeassistant:
     min_version: "2024.10.0"
@@ -44,8 +44,8 @@ blueprint:
       name: Target entities
       description: >
         The lights and/or switches to control. Any light works (single bulbs,
-        light groups, ZHA, Hue, Wi-Fi, ...). Brightness and color temperature
-        apply only to the lights in the selection.
+        light groups, ZHA, Hue, Wi-Fi, ...). Brightness and color apply only
+        to the lights in the selection.
       selector:
         entity:
           filter:
@@ -110,9 +110,37 @@ blueprint:
       icon: mdi:arrow-left-right
       collapsed: true
       input:
+        arrow_mode:
+          name: Arrow function
+          description: >
+            What the arrows change. "Color": color lights move around the color
+            wheel; lights that support only white tones get warmer / cooler.
+            "Color temperature": all lights get warmer (left) / cooler (right).
+          default: color
+          selector:
+            select:
+              mode: dropdown
+              options:
+                - label: Color (hue)
+                  value: color
+                - label: Color temperature (warm / cool white)
+                  value: color_temp
+        hue_step:
+          name: Color step
+          description: How far around the color wheel one arrow press / hold step moves.
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 120
+              step: 5
+              unit_of_measurement: "°"
+              mode: slider
         color_temp_step:
           name: Color temperature step
-          description: How much the color temperature changes per arrow press / hold step.
+          description: >
+            How much the color temperature changes per arrow press / hold step
+            (in "Color temperature" mode, and for white-only lights).
           default: 250
           selector:
             number:
@@ -123,13 +151,13 @@ blueprint:
               mode: slider
         left_press_action:
           name: Left arrow press - custom action
-          description: Optional. If set, replaces the default "warmer" step on a left arrow press.
+          description: Optional. If set, replaces the default color step on a left arrow press.
           default: []
           selector:
             action: {}
         right_press_action:
           name: Right arrow press - custom action
-          description: Optional. If set, replaces the default "cooler" step on a right arrow press.
+          description: Optional. If set, replaces the default color step on a right arrow press.
           default: []
           selector:
             action: {}
@@ -137,7 +165,7 @@ blueprint:
           name: Left arrow hold - custom action
           description: >
             Optional. If set, runs once when the left arrow is held, instead of
-            continuously making the lights warmer.
+            continuously changing the color.
           default: []
           selector:
             action: {}
@@ -145,7 +173,7 @@ blueprint:
           name: Right arrow hold - custom action
           description: >
             Optional. If set, runs once when the right arrow is held, instead of
-            continuously making the lights cooler.
+            continuously changing the color.
           default: []
           selector:
             action: {}
@@ -193,7 +221,10 @@ actions:
       min_brightness: !input min_brightness
       hold_interval: !input hold_interval
       max_hold_steps: !input max_hold_steps
+      arrow_mode: !input arrow_mode
+      hue_step: !input hue_step
       color_temp_step: !input color_temp_step
+      color_modes: ["hs", "xy", "rgb", "rgbw", "rgbww"]
       transition: "{{ (hold_interval | float(400)) / 1000 }}"
       left_press_action: !input left_press_action
       right_press_action: !input right_press_action
@@ -303,7 +334,10 @@ actions:
           - "{{ right_hold_action | count > 0 }}"
         sequence: !input right_hold_action
 
-      # ---------- Arrows: color temperature (left warmer, right cooler) ----------
+      # ---------- Arrows: color (default) / color temperature ----------
+      # Color mode: color-capable lights move around the color wheel (left back,
+      # right forward); white-only lights get warmer (left) / cooler (right).
+      # Color temperature mode: every CT-capable light gets warmer / cooler.
       # Press = one step, hold = repeat until the "release" event restarts the automation.
       - conditions:
           - "{{ arrow in ['left', 'right'] }}"
@@ -315,14 +349,43 @@ actions:
           - repeat:
               sequence:
                 - variables:
+                    color_lights: >-
+                      {% set ns = namespace(l=[]) %}
+                      {% if arrow_mode == 'color' %}
+                        {% for e in light_targets if is_state(e, 'on')
+                             and (state_attr(e, 'supported_color_modes') or [])
+                                 | select('in', color_modes) | list | count > 0 %}
+                          {% set ns.l = ns.l + [e] %}
+                        {% endfor %}
+                      {% endif %}
+                      {{ ns.l }}
                     ct_lights: >-
                       {% set ns = namespace(l=[]) %}
                       {% for e in light_targets if is_state(e, 'on')
+                           and e not in color_lights
                            and state_attr(e, 'min_color_temp_kelvin') is not none
                            and state_attr(e, 'max_color_temp_kelvin') is not none %}
                         {% set ns.l = ns.l + [e] %}
                       {% endfor %}
                       {{ ns.l }}
+                - repeat:
+                    for_each: "{{ color_lights }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ repeat.item }}"
+                        data:
+                          # White / pale lights jump to full saturation so the
+                          # color change is visible; colored lights keep theirs.
+                          hs_color: >-
+                            {% set hs = state_attr(repeat.item, 'hs_color') or [0, 0] %}
+                            {% set h = hs[0] | float(0) %}
+                            {% set s = hs[1] | float(0) %}
+                            {% if state_attr(repeat.item, 'color_mode') == 'color_temp' or s < 30 %}
+                              {% set s = 100 %}
+                            {% endif %}
+                            {{ [((h + (direction | int) * (hue_step | int)) % 360) | round(0), s | round(0)] }}
+                          transition: "{{ transition }}"
                 - repeat:
                     for_each: "{{ ct_lights }}"
                     sequence:
