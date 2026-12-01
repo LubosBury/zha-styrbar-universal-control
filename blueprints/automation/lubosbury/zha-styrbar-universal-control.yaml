@@ -1,0 +1,347 @@
+blueprint:
+  name: "ZHA - IKEA STYRBAR remote (universal: lights & switches)"
+  description: >
+    Control any light or switch entity with an IKEA STYRBAR 4-button remote
+    (E2001 / E2002, "Remote Control N2") via ZHA.
+
+
+    **Top (I), press**: turn the target(s) on.
+
+    **Bottom (O), press**: turn the target(s) off.
+
+    **Top (I), hold**: brighten the lights step by step until released
+    (switches are just turned on).
+
+    **Bottom (O), hold**: dim the lights step by step until released. Dimming
+    stops at the minimum brightness and never switches a light off.
+
+    **Left / right arrow, press**: make the lights warmer / cooler (color
+    temperature).
+
+    **Left / right arrow, hold**: keep making the lights warmer / cooler until
+    released.
+
+
+    Brightness and color temperature only affect the selected lights; switches
+    in the selection only follow on/off. Lights without color temperature
+    support are skipped by the arrows. Each arrow action can be replaced with
+    your own action.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  source_url: https://github.com/LubosBury/zha-styrbar-universal-control/blob/main/blueprints/automation/lubosbury/zha-styrbar-universal-control.yaml
+  input:
+    remote:
+      name: Remote
+      description: The IKEA STYRBAR remote (ZHA) that will control the target(s).
+      selector:
+        device:
+          filter:
+            - integration: zha
+              manufacturer: IKEA of Sweden
+              model: Remote Control N2
+    target:
+      name: Target entities
+      description: >
+        The lights and/or switches to control. Any light works (single bulbs,
+        light groups, ZHA, Hue, Wi-Fi, ...). Brightness and color temperature
+        apply only to the lights in the selection.
+      selector:
+        entity:
+          filter:
+            - domain:
+                - light
+                - switch
+          multiple: true
+    brightness_section:
+      name: Brightness (top / bottom hold)
+      icon: mdi:brightness-6
+      collapsed: true
+      input:
+        brightness_step:
+          name: Brightness step
+          description: How much the brightness changes per step while a button is held.
+          default: 10
+          selector:
+            number:
+              min: 1
+              max: 50
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        min_brightness:
+          name: Minimum brightness
+          description: Dimming stops here, so holding the bottom button never turns a light off.
+          default: 1
+          selector:
+            number:
+              min: 1
+              max: 50
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hold_interval:
+          name: Hold step interval
+          description: >
+            Time between two steps while a button is held. Also used as the
+            light transition time. Lower is faster but sends more Zigbee traffic.
+          default: 400
+          selector:
+            number:
+              min: 100
+              max: 2000
+              step: 50
+              unit_of_measurement: ms
+              mode: slider
+        max_hold_steps:
+          name: Maximum steps per hold
+          description: >
+            Safety limit: a hold stops after this many steps even if the release
+            event from the remote gets lost.
+          default: 20
+          selector:
+            number:
+              min: 5
+              max: 60
+              step: 1
+              mode: slider
+    arrows_section:
+      name: Left / right arrows
+      icon: mdi:arrow-left-right
+      collapsed: true
+      input:
+        color_temp_step:
+          name: Color temperature step
+          description: How much the color temperature changes per arrow press / hold step.
+          default: 250
+          selector:
+            number:
+              min: 50
+              max: 1000
+              step: 50
+              unit_of_measurement: K
+              mode: slider
+        left_press_action:
+          name: Left arrow press - custom action
+          description: Optional. If set, replaces the default "warmer" step on a left arrow press.
+          default: []
+          selector:
+            action: {}
+        right_press_action:
+          name: Right arrow press - custom action
+          description: Optional. If set, replaces the default "cooler" step on a right arrow press.
+          default: []
+          selector:
+            action: {}
+        left_hold_action:
+          name: Left arrow hold - custom action
+          description: >
+            Optional. If set, runs once when the left arrow is held, instead of
+            continuously making the lights warmer.
+          default: []
+          selector:
+            action: {}
+        right_hold_action:
+          name: Right arrow hold - custom action
+          description: >
+            Optional. If set, runs once when the right arrow is held, instead of
+            continuously making the lights cooler.
+          default: []
+          selector:
+            action: {}
+
+# A new button event restarts the automation, which is what stops a running
+# hold loop when the remote sends its "release" / "stop" event.
+mode: restart
+max_exceeded: silent
+
+triggers:
+  - trigger: event
+    event_type: zha_event
+    event_data:
+      device_id: !input remote
+
+actions:
+  - variables:
+      command: "{{ trigger.event.data.command }}"
+      cluster_id: "{{ trigger.event.data.cluster_id | int(-1) }}"
+      endpoint_id: "{{ trigger.event.data.endpoint_id | int(-1) }}"
+      # First command argument; tells the left and right arrows apart.
+      param1: >-
+        {% set d = trigger.event.data %}
+        {% if d.params is defined and d.params is mapping and d.params.param1 is defined %}
+          {{ d.params.param1 | int(-1) }}
+        {% elif d.args is defined and d.args is sequence and d.args | count > 0 %}
+          {{ d.args[0] | int(-1) }}
+        {% else %}
+          -1
+        {% endif %}
+      # Scenes cluster: press 257 / hold 3329 = left, press 256 / hold 3328 = right.
+      arrow: >-
+        {% if cluster_id == 5 and command == 'press' and param1 == 257 %}left
+        {% elif cluster_id == 5 and command == 'hold' and param1 == 3329 %}left
+        {% elif cluster_id == 5 and command == 'press' and param1 == 256 %}right
+        {% elif cluster_id == 5 and command == 'hold' and param1 == 3328 %}right
+        {% else %}none{% endif %}
+      target_entities: !input target
+      target_list: >-
+        {% set t = target_entities %}
+        {{ ([t] if t is string else t) | list }}
+      light_targets: "{{ target_list | select('match', 'light\\.') | list }}"
+      other_targets: "{{ target_list | reject('match', 'light\\.') | list }}"
+      brightness_step: !input brightness_step
+      min_brightness: !input min_brightness
+      hold_interval: !input hold_interval
+      max_hold_steps: !input max_hold_steps
+      color_temp_step: !input color_temp_step
+      transition: "{{ (hold_interval | float(400)) / 1000 }}"
+      left_press_action: !input left_press_action
+      right_press_action: !input right_press_action
+      left_hold_action: !input left_hold_action
+      right_hold_action: !input right_hold_action
+
+  - choose:
+      # ---------- Top (I): press -> on ----------
+      - conditions:
+          - "{{ command == 'on' and cluster_id == 6 and endpoint_id == 1 }}"
+          - "{{ target_list | count > 0 }}"
+        sequence:
+          - action: homeassistant.turn_on
+            target:
+              entity_id: "{{ target_list }}"
+
+      # ---------- Bottom (O): press -> off ----------
+      - conditions:
+          - "{{ command == 'off' and cluster_id == 6 and endpoint_id == 1 }}"
+          - "{{ target_list | count > 0 }}"
+        sequence:
+          - action: homeassistant.turn_off
+            target:
+              entity_id: "{{ target_list }}"
+
+      # ---------- Top (I): hold -> brighten until release ----------
+      - conditions:
+          - "{{ command == 'move_with_on_off' and cluster_id == 8 and endpoint_id == 1 }}"
+        sequence:
+          - if:
+              - "{{ other_targets | count > 0 }}"
+            then:
+              - action: homeassistant.turn_on
+                target:
+                  entity_id: "{{ other_targets }}"
+          - if:
+              - "{{ light_targets | count > 0 }}"
+            then:
+              - repeat:
+                  sequence:
+                    - action: light.turn_on
+                      target:
+                        entity_id: "{{ light_targets }}"
+                      data:
+                        brightness_step_pct: "{{ brightness_step | int }}"
+                        transition: "{{ transition }}"
+                    - delay:
+                        milliseconds: "{{ hold_interval | int }}"
+                  until:
+                    - >-
+                      {{ repeat.index >= (max_hold_steps | int)
+                         or (light_targets | map('state_attr', 'brightness')
+                             | map('int', 0) | min) >= 255 }}
+
+      # ---------- Bottom (O): hold -> dim until release (never off) ----------
+      - conditions:
+          - "{{ command == 'move' and cluster_id == 8 and endpoint_id == 1 }}"
+          - "{{ light_targets | count > 0 }}"
+        sequence:
+          - repeat:
+              sequence:
+                - variables:
+                    dim_lights: >-
+                      {% set ns = namespace(l=[]) %}
+                      {% for e in light_targets if is_state(e, 'on')
+                           and ((state_attr(e, 'brightness') | int(0)) * 100 / 255) | round(0) > (min_brightness | int) %}
+                        {% set ns.l = ns.l + [e] %}
+                      {% endfor %}
+                      {{ ns.l }}
+                - repeat:
+                    for_each: "{{ dim_lights }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ repeat.item }}"
+                        data:
+                          brightness_pct: >-
+                            {% set cur = (state_attr(repeat.item, 'brightness') | int(0)) * 100 / 255 %}
+                            {{ [min_brightness | int, (cur - (brightness_step | int)) | round(0) | int] | max }}
+                          transition: "{{ transition }}"
+                - delay:
+                    milliseconds: "{{ hold_interval | int }}"
+              until:
+                - >-
+                  {% set ns = namespace(n=0) %}
+                  {% for e in light_targets if is_state(e, 'on')
+                       and ((state_attr(e, 'brightness') | int(0)) * 100 / 255) | round(0) > (min_brightness | int) %}
+                    {% set ns.n = ns.n + 1 %}
+                  {% endfor %}
+                  {{ repeat.index >= (max_hold_steps | int) or ns.n == 0 }}
+
+      # ---------- Arrows: custom actions (override the default) ----------
+      - conditions:
+          - "{{ arrow == 'left' and command == 'press' }}"
+          - "{{ left_press_action | count > 0 }}"
+        sequence: !input left_press_action
+      - conditions:
+          - "{{ arrow == 'right' and command == 'press' }}"
+          - "{{ right_press_action | count > 0 }}"
+        sequence: !input right_press_action
+      - conditions:
+          - "{{ arrow == 'left' and command == 'hold' }}"
+          - "{{ left_hold_action | count > 0 }}"
+        sequence: !input left_hold_action
+      - conditions:
+          - "{{ arrow == 'right' and command == 'hold' }}"
+          - "{{ right_hold_action | count > 0 }}"
+        sequence: !input right_hold_action
+
+      # ---------- Arrows: color temperature (left warmer, right cooler) ----------
+      # Press = one step, hold = repeat until the "release" event restarts the automation.
+      - conditions:
+          - "{{ arrow in ['left', 'right'] }}"
+          - "{{ light_targets | count > 0 }}"
+        sequence:
+          - variables:
+              direction: "{{ -1 if arrow == 'left' else 1 }}"
+              steps: "{{ (max_hold_steps | int) if command == 'hold' else 1 }}"
+          - repeat:
+              sequence:
+                - variables:
+                    ct_lights: >-
+                      {% set ns = namespace(l=[]) %}
+                      {% for e in light_targets if is_state(e, 'on')
+                           and state_attr(e, 'min_color_temp_kelvin') is not none
+                           and state_attr(e, 'max_color_temp_kelvin') is not none %}
+                        {% set ns.l = ns.l + [e] %}
+                      {% endfor %}
+                      {{ ns.l }}
+                - repeat:
+                    for_each: "{{ ct_lights }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ repeat.item }}"
+                        data:
+                          color_temp_kelvin: >-
+                            {% set lo = state_attr(repeat.item, 'min_color_temp_kelvin') | int %}
+                            {% set hi = state_attr(repeat.item, 'max_color_temp_kelvin') | int %}
+                            {% set cur = state_attr(repeat.item, 'color_temp_kelvin') %}
+                            {% set cur = ((lo + hi) / 2) if cur is none else (cur | int) %}
+                            {{ [lo, [hi, cur + (direction | int) * (color_temp_step | int)] | min] | max | int }}
+                          transition: "{{ transition }}"
+                - delay:
+                    milliseconds: "{{ (hold_interval | int) if command == 'hold' else 0 }}"
+              until:
+                - "{{ repeat.index >= (steps | int) }}"
+
+      # Release / stop events (move_up_release, move_down_release, stop,
+      # stop_with_on_off, release) need no branch: they restart the automation,
+      # which ends any running hold loop.
